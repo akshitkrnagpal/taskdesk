@@ -20,7 +20,7 @@ const netcheck = require('./netcheck.cjs');
 const dictation = require('./dictation.cjs');
 const lifecycle = require('./lifecycle.cjs');
 const server = require('./server.cjs');
-const { mainWindowOptions, showMainWindow, windowBackground } = require('./window.cjs');
+const { mainWindowOptions, showMainWindow, windowBackground, markFullScreen } = require('./window.cjs');
 const approval = require('./approval.cjs');
 const launchd = require('./launchd.cjs');
 const perms = require('./permissions.cjs');
@@ -1525,6 +1525,7 @@ function createWindow() {
   // The page loaded but drew nothing (a script that failed, a stuck start): check a while after each load.
   // Also when it drew its frame but never reached the server (no internet at start): watchPage.
   win.webContents.on('did-finish-load', watchPage);
+  markFullScreen(win);
   // Back from sleep or from a hidden window, Chromium sometimes keeps a blank surface: paint again.
   win.on('show', () => win?.webContents.invalidate());
   win.on('restore', () => win?.webContents.invalidate());

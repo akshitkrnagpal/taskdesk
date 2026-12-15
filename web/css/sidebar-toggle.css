@@ -36,3 +36,6 @@
    page, no per-bar padding. */
 .electron.mac-app .app.phone { padding-top: var(--mac-titlebar); }
 .electron.mac-app .app.phone::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: var(--mac-titlebar); -webkit-app-region: drag; }
+/* Full screen: macOS hides the window buttons, so their room goes and the sidebar toggle sits at the left edge
+   (electron/window.cjs markFullScreen sets .mac-full). */
+.electron.mac-app.mac-full { --mac-buttons: 0px; --mac-titlebar: 0px; }
