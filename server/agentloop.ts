@@ -592,7 +592,7 @@ export async function runLoop(o: LoopOptions, message: string, sessionId: string
   const window = o.contextWindow ?? DEFAULT_WINDOW;
   const limit = Math.floor(window * (o.compactAt ?? 0.75));
   const save = () => saveSession(o.sessionFile, s);
-  const compactMatch = message.trim().match(/^\/compact(?:\s+([\s\S]*))?$/);
+  const compactMatch = message.trim().match(/^\/compact(?:\s+([\s\S]*))?$/i);
   if (compactMatch) {
     await compactSession(o, s, compactMatch[1] ?? '');
     save();

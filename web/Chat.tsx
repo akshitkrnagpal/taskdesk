@@ -2332,7 +2332,7 @@ export function Chat(props: {
       return;
     }
     // /clear drops the session: picked from a part of its name it only fills the box, ↵ again runs it.
-    if (s.run.kind === "clear" && draft.trim() !== `/${s.name}`) {
+    if (s.run.kind === "clear" && draft.trim().toLowerCase() !== `/${s.name}`) {
       setDraft(`/${s.name}`);
       setSlashOff(`/${s.name}`);
       return;
