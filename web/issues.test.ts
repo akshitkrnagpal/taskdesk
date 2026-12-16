@@ -213,3 +213,219 @@ test('a drop into a label column tags the label as it is written ("Bug"), not as
   assert.deepEqual(dropFields(rows[3], 'label', 'design', 'bug', 'Bug'), { labels: ['Bug'] }, 'swaps design for Bug');
   assert.deepEqual(dropFields(rows[1], 'label', 'bug', 'design', 'design'), { labels: ['design'] }, 'Bug goes, whatever its case');
 });
+
+test('IssuesPage capture-phase Escape delegates inline group/tag inputs and still blurs search, quick-add, title and notes', async () => {
+  const { issuesTypingEscape } = await import('./issues.ts');
+  class Node {
+    cls: string;
+    parent: Node | null;
+    constructor(cls = '', parent: Node | null = null) {
+      this.cls = cls;
+      this.parent = parent;
+    }
+    closest(sel: string): Node | null {
+      const want = sel.split(',').map((s) => s.trim());
+      for (let n: Node | null = this; n; n = n.parent) {
+        const classes = n.cls.split(' ').filter(Boolean);
+        if (want.some((w) => w.startsWith('.') && w.slice(1).split('.').every((c) => classes.includes(c)))) return n;
+      }
+      return null;
+    }
+  }
+  const page = new Node('issues-pg');
+  assert.equal(issuesTypingEscape(new Node('is-chip-input', page)), 'delegate', 'NewGroup handles Escape itself');
+  assert.equal(issuesTypingEscape(new Node('is-inline-input', page)), 'delegate', 'Detail new-group and GroupsPanel rename handle Escape themselves');
+  assert.equal(issuesTypingEscape(new Node('is-inline-input small', page)), 'delegate', 'TagPick handles Escape itself');
+  assert.equal(issuesTypingEscape(new Node('', new Node('is-inline-add card', page))), 'close-inline-add', 'InlineAdd closes on Escape');
+  assert.equal(issuesTypingEscape(new Node('', page)), 'blur', 'search / quick-add / title / notes still blur on Escape');
+  assert.equal(issuesTypingEscape(new Node('is-d-title', page)), 'blur', 'Detail title blurs on Escape');
+  assert.equal(issuesTypingEscape(new Node('is-d-notes', page)), 'blur', 'Detail notes blurs on Escape');
+  assert.equal(issuesTypingEscape(new Node('', new Node('other'))), 'ignore', 'outside .issues-pg is untouched');
+  assert.equal(issuesTypingEscape(null), 'ignore');
+});
+
+test('Escape in NewGroup, Detail new-group and GroupsPanel rename cancels without saving; Enter and normal blur still save', async () => {
+  const { inlineCommit, issuesTypingEscape } = await import('./issues.ts');
+  type FakeInput = {
+    value: string;
+    blurred: number;
+    blur: () => void;
+    closest: (sel: string) => unknown;
+  };
+  const makeInput = (cls: string, initial = '') => {
+    let onBlur: ((e: { currentTarget: FakeInput }) => void) | null = null;
+    const el: FakeInput = {
+      value: initial,
+      blurred: 0,
+      blur() {
+        this.blurred++;
+        onBlur?.({ currentTarget: this });
+      },
+      closest(sel: string) {
+        const classes = [...cls.split(' ').filter(Boolean), 'issues-pg'];
+        return sel.split(',').map((s) => s.trim()).some((w) => w.startsWith('.') && w.slice(1).split('.').every((c) => classes.includes(c))) ? this : null;
+      },
+    };
+    return { el, bindBlur: (fn: (e: { currentTarget: FakeInput }) => void) => (onBlur = fn) };
+  };
+  const keyEvent = (el: FakeInput, key: string, isComposing = false) => {
+    const e = {
+      key,
+      isComposing,
+      nativeEvent: { isComposing },
+      currentTarget: el,
+      prevented: 0,
+      stopped: 0,
+      preventDefault() {
+        this.prevented++;
+      },
+      stopPropagation() {
+        this.stopped++;
+      },
+    };
+    return e;
+  };
+  // Simulate IssuesPage's capture-phase Escape listener running before the input's onKeyDown.
+  const dispatchEscape = (el: FakeInput, onKeyDown: (e: ReturnType<typeof keyEvent>) => void) => {
+    const act = issuesTypingEscape(el);
+    if (act === 'blur') {
+      el.blur();
+      return;
+    }
+    const e = keyEvent(el, 'Escape');
+    onKeyDown(e);
+    return e;
+  };
+
+  // 1. NewGroup (.is-chip-input): Escape cancels without calling addIssueGroup, even if blur follows.
+  {
+    const added: string[] = [];
+    let open = true;
+    const cancelled = { current: false };
+    const { el, bindBlur } = makeInput('is-chip-input', 'Draft group');
+    const h = inlineCommit({
+      cancelled,
+      commitOnEnter: true,
+      onCommit: (v) => {
+        open = false;
+        if (v.trim()) added.push(v.trim());
+      },
+      onCancel: () => {
+        open = false;
+      },
+    });
+    bindBlur(h.onBlur);
+    h.onFocus();
+    const esc = dispatchEscape(el, h.onKeyDown);
+    assert.ok(esc && esc.prevented === 1 && esc.stopped === 1);
+    assert.equal(open, false);
+    el.blur(); // even if unmount/focus change fires blur afterwards
+    assert.deepEqual(added, [], 'Escape in NewGroup must not call addIssueGroup');
+
+    // Enter commits once (even if blur fires during unmount).
+    open = true;
+    el.value = 'Backend';
+    h.onFocus();
+    const ent = keyEvent(el, 'Enter');
+    h.onKeyDown(ent);
+    el.blur();
+    assert.equal(ent.prevented, 1);
+    assert.deepEqual(added, ['Backend']);
+
+    // Normal blur commits.
+    open = true;
+    el.value = 'Frontend';
+    h.onFocus();
+    el.blur();
+    assert.deepEqual(added, ['Backend', 'Frontend']);
+  }
+
+  // 2. Detail's new-group input (.is-inline-input): Escape cancels; Enter and normal blur save.
+  {
+    const added: string[] = [];
+    let newGroup = true;
+    const cancelled = { current: false };
+    const { el, bindBlur } = makeInput('is-inline-input', 'Unwanted');
+    const h = inlineCommit({
+      cancelled,
+      onCommit: (v) => {
+        newGroup = false;
+        if (v.trim()) added.push(v.trim());
+      },
+      onCancel: () => {
+        newGroup = false;
+      },
+    });
+    bindBlur(h.onBlur);
+    h.onFocus();
+    dispatchEscape(el, h.onKeyDown);
+    assert.equal(newGroup, false);
+    el.blur();
+    assert.deepEqual(added, [], 'Escape in Detail new-group must not call addIssueGroup');
+
+    newGroup = true;
+    el.value = 'Design';
+    h.onFocus();
+    h.onKeyDown(keyEvent(el, 'Enter'));
+    assert.equal(newGroup, false);
+    assert.deepEqual(added, ['Design']);
+
+    newGroup = true;
+    el.value = 'Infra';
+    h.onFocus();
+    el.blur();
+    assert.deepEqual(added, ['Design', 'Infra']);
+  }
+
+  // 3. GroupsPanel rename (.is-inline-input): Escape reverts value and blurs without editIssueGroup; Enter/blur rename.
+  {
+    const edited: string[] = [];
+    const groupName = 'Product';
+    const cancelled = { current: false };
+    const { el, bindBlur } = makeInput('is-inline-input', groupName);
+    const h = inlineCommit({
+      cancelled,
+      onCommit: (v) => {
+        const next = v.trim();
+        if (next && next !== groupName) edited.push(v);
+      },
+      onCancel: (input) => {
+        input.value = groupName;
+        input.blur();
+      },
+    });
+    bindBlur(h.onBlur);
+    h.onFocus();
+    el.value = 'Accidental rename';
+    dispatchEscape(el, h.onKeyDown);
+    assert.equal(el.value, 'Product', 'Escape reverts the input text to the original group name');
+    assert.equal(el.blurred, 1, 'Escape blurs the rename input');
+    assert.deepEqual(edited, [], 'Escape in GroupsPanel rename must not call editIssueGroup');
+
+    // Enter saves the new name.
+    h.onFocus();
+    el.value = 'Platform';
+    h.onKeyDown(keyEvent(el, 'Enter'));
+    assert.deepEqual(edited, ['Platform']);
+
+    // Normal blur saves the new name; unchanged/blank values do not.
+    h.onFocus();
+    el.value = 'Growth';
+    el.blur();
+    h.onFocus();
+    el.value = '   ';
+    el.blur();
+    h.onFocus();
+    el.value = groupName;
+    el.blur();
+    assert.deepEqual(edited, ['Platform', 'Growth']);
+
+    // Composing keys are ignored.
+    h.onFocus();
+    el.value = 'Composing';
+    h.onKeyDown(keyEvent(el, 'Escape', true));
+    assert.equal(el.value, 'Composing');
+    h.onKeyDown(keyEvent(el, 'Enter', true));
+    assert.deepEqual(edited, ['Platform', 'Growth']);
+  }
+});

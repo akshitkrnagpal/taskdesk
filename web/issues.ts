@@ -430,3 +430,54 @@ export function issueChangeText(i: Issue, f: IssueFields, tr: Tr = plain): strin
   if (f.order !== undefined) return tr('Moved {q}', { q });
   return tr('Changed {q}', { q });
 }
+
+/** Inline inputs inside `.issues-pg` that handle Escape themselves to cancel without blurring into `onBlur`. */
+export const ISSUES_OWN_ESCAPE = '.is-chip-input, .is-inline-input';
+
+/** What IssuesPage's capture-phase Escape handler should do while focus is in a field. */
+export function issuesTypingEscape(active: { closest: (sel: string) => unknown } | null | undefined): 'close-inline-add' | 'delegate' | 'blur' | 'ignore' {
+  if (!active) return 'ignore';
+  if (active.closest('.is-inline-add')) return 'close-inline-add';
+  if (active.closest(ISSUES_OWN_ESCAPE)) return 'delegate';
+  if (active.closest('.issues-pg')) return 'blur';
+  return 'ignore';
+}
+
+/** Escape-to-cancel / Enter-or-blur-to-commit handlers for inline group inputs in IssuesPage.
+ *  Guards `onBlur` with `cancelled` so Escape never blurs into a save, while Enter and normal blur commit once. */
+export function inlineCommit<T extends { value: string; blur: () => void }>(opts: {
+  cancelled: { current: boolean };
+  onCommit: (value: string) => void;
+  onCancel: (el: T) => void;
+  /** Commit directly on Enter (for controlled inputs that unmount on commit) instead of blurring first. */
+  commitOnEnter?: boolean;
+}) {
+  return {
+    onFocus: () => {
+      opts.cancelled.current = false;
+    },
+    onBlur: (e: { currentTarget: T }) => {
+      const skip = opts.cancelled.current;
+      opts.cancelled.current = false;
+      if (skip) return;
+      opts.onCommit(e.currentTarget.value);
+    },
+    onKeyDown: (e: { key: string; nativeEvent?: { isComposing?: boolean }; isComposing?: boolean; preventDefault: () => void; stopPropagation: () => void; currentTarget: T }) => {
+      if (e.nativeEvent?.isComposing || e.isComposing) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (opts.commitOnEnter) {
+          opts.cancelled.current = true;
+          opts.onCommit(e.currentTarget.value);
+        } else {
+          e.currentTarget.blur();
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        opts.cancelled.current = true;
+        opts.onCancel(e.currentTarget);
+      }
+    },
+  };
+}

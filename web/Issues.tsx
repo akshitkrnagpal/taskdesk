@@ -26,7 +26,7 @@ import { RadioGroup, RadioGroupItem } from "./components/ui/radio-group.tsx";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./components/ui/popover.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, menuItem } from "./components/ui/dropdown-menu.tsx";
 import { needsYou } from "./view.ts";
-import { LANES, STATUS_NAMES, whoShown, todoStyleOf, dueSections, othersShown, type TodoStyle, PRIORITY_NAMES, WHO, NO_LABEL, ORDER_FIELDS, PROPS, DEFAULT_GROUP, FIXED_KEYS, addFieldsFor, byDone, cleanGroupBy, cleanHidden, cleanOrderDir, cleanOrderField, cleanWho, displayChanged, doneLast, dropFields, existingGroup, groupingsFor, groupIssues, hasDirection, nextGroupBy, orderSorter, recentEnough, uniqueOrder, DONE_WINDOWS, DEFAULT_DONE_WINDOW, doneWindowMs, doneWindowOf, type DoneWindow, type GroupBy, type Layout, type OrderDir, type OrderField, type Prop, dropInto, issueBack, issueChangeText, laneOf, lanesFor, matches, nextWho, quickAddHow, shownFor, visibleGroupIds, type AddTarget, type LaneId, type Who } from "./issues.ts";
+import { LANES, STATUS_NAMES, whoShown, todoStyleOf, dueSections, othersShown, type TodoStyle, PRIORITY_NAMES, WHO, NO_LABEL, ORDER_FIELDS, PROPS, DEFAULT_GROUP, FIXED_KEYS, addFieldsFor, byDone, cleanGroupBy, cleanHidden, cleanOrderDir, cleanOrderField, cleanWho, displayChanged, doneLast, dropFields, existingGroup, groupingsFor, groupIssues, hasDirection, nextGroupBy, orderSorter, recentEnough, uniqueOrder, DONE_WINDOWS, DEFAULT_DONE_WINDOW, doneWindowMs, doneWindowOf, type DoneWindow, type GroupBy, type Layout, type OrderDir, type OrderField, type Prop, dropInto, issueBack, issueChangeText, issuesTypingEscape, inlineCommit, laneOf, lanesFor, matches, nextWho, quickAddHow, shownFor, visibleGroupIds, type AddTarget, type LaneId, type Who } from "./issues.ts";
 import { GROUP_COLORS, REMIND_STEPS, dueLabel, hasTime, remindLabel } from "./todos.ts";
 import { NEW_TODO, TODOS_EVENT } from "./Todos.tsx";
 import { record, undoable } from "./undo.ts";
@@ -148,7 +148,7 @@ function TagPick({ value, onChange, tags, onPick }: { value: string; onChange: (
               if (e.key === "ArrowDown") (e.preventDefault(), setHi((h) => Math.min(rows.length - 1, h + 1)));
               else if (e.key === "ArrowUp") (e.preventDefault(), setHi((h) => Math.max(0, h - 1)));
               else if (e.key === "Enter") (e.preventDefault(), rows[hi] ? pick(rows[hi].name) : value.trim() && pick(value.trim()));
-              else if (e.key === "Escape") { e.stopPropagation(); cancelled.current = true; onChange(""); (e.target as HTMLInputElement).blur(); }
+              else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelled.current = true; onChange(""); (e.target as HTMLInputElement).blur(); }
             }}
           />
         </span>
@@ -628,12 +628,11 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
       };
       if (e.key === "Escape") {
         if (typing()) {
-          if (document.activeElement?.closest(".is-inline-add")) {
+          const act = issuesTypingEscape(document.activeElement);
+          if (act === "close-inline-add") {
             take();
             setAddingAt(null);
-            return;
-          }
-          if (document.activeElement?.closest(".issues-pg")) {
+          } else if (act === "blur") {
             take();
             (document.activeElement as HTMLElement).blur();
           }
@@ -1433,14 +1432,23 @@ function NewGroup({ groups, onDone, onError, multi }: { groups: IssueGroup[]; on
   const tr = useT();
   const [on, setOn] = useState(false);
   const [name, setName] = useState("");
+  const cancelled = useRef(false);
   if (!on)
     return (
-      <Chip square onClick={() => setOn(true)} data-tip={multi ? tr("New group, shared with the team") : tr("New group")} aria-label={tr("New group")}>
+      <Chip
+        square
+        onClick={() => {
+          cancelled.current = false;
+          setOn(true);
+        }}
+        data-tip={multi ? tr("New group, shared with the team") : tr("New group")}
+        aria-label={tr("New group")}
+      >
         <I.plus />
       </Chip>
     );
-  const save = () => {
-    const n = name.trim();
+  const save = (raw: string) => {
+    const n = raw.trim();
     setOn(false);
     setName("");
     if (!n) return onDone(null);
@@ -1456,20 +1464,15 @@ function NewGroup({ groups, onDone, onError, multi }: { groups: IssueGroup[]; on
       placeholder={tr("Group name")}
       value={name}
       onChange={(e) => setName(e.target.value)}
-      onBlur={save}
-      onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === "Enter") {
-          // Handled here: the app must not also take this Enter (it would open a reply box behind this page).
-          e.preventDefault();
-          save();
-        }
-        if (e.key === "Escape") {
-          e.stopPropagation();
+      {...inlineCommit({
+        cancelled,
+        commitOnEnter: true,
+        onCommit: save,
+        onCancel: () => {
           setOn(false);
           setName("");
-        }
-      }}
+        },
+      })}
     />
   );
 }
@@ -1638,6 +1641,7 @@ function Detail({
   const [notes, setNotes] = useState(i.notes ?? "");
   const [label, setLabel] = useState("");
   const [newGroup, setNewGroup] = useState(false);
+  const newGroupCancelled = useRef(false);
   useEffect(() => setTitle(i.text), [i.text]);
   useEffect(() => setNotes(i.notes ?? ""), [i.notes]);
   const g = data.groups.find((x) => x.id === i.group);
@@ -1726,36 +1730,35 @@ function Detail({
                 className="is-inline-input"
                 placeholder={tr("Group name")}
                 aria-label={tr("Group name")}
-                onBlur={(e) => {
-                  setNewGroup(false);
-                  const n = e.target.value.trim();
-                  if (n) {
-                    const existing = existingGroup(data.groups, n);
-                    if (existing) void onEdit({ group: existing.id });
-                    else
-                      undoable(tr("Made the group “{name}”", { name: n }), () => api.addIssueGroup({ name: n }), (g) => api.deleteIssueGroup(g.id).then(reloadTodos)).then(
-                        (ng) => {
-                          onReload();
-                          void onEdit({ group: ng.id });
-                        },
-                        (err: Error) => flash(err.message),
-                      );
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (e.key === "Enter") (e.preventDefault(), (e.target as HTMLInputElement).blur());
-                  if (e.key === "Escape") {
-                    e.stopPropagation();
+                {...inlineCommit({
+                  cancelled: newGroupCancelled,
+                  onCommit: (raw) => {
                     setNewGroup(false);
-                  }
-                }}
+                    const n = raw.trim();
+                    if (n) {
+                      const existing = existingGroup(data.groups, n);
+                      if (existing) void onEdit({ group: existing.id });
+                      else
+                        undoable(tr("Made the group “{name}”", { name: n }), () => api.addIssueGroup({ name: n }), (g) => api.deleteIssueGroup(g.id).then(reloadTodos)).then(
+                          (ng) => {
+                            onReload();
+                            void onEdit({ group: ng.id });
+                          },
+                          (err: Error) => flash(err.message),
+                        );
+                    }
+                  },
+                  onCancel: () => setNewGroup(false),
+                })}
               />
             ) : (
               <Select
                 value={i.group ?? ""}
                 onChange={(v) => {
-                  if (v === "+new") return setNewGroup(true);
+                  if (v === "+new") {
+                    newGroupCancelled.current = false;
+                    return setNewGroup(true);
+                  }
                   void onEdit({ group: v || null });
                 }}
                 ariaLabel={tr("Group")}
@@ -1860,6 +1863,7 @@ function Prop({ label, children, wrap }: { label: string; children: ReactNode; w
 /** Groups: rename, colour, key, shared with the team or only me, remove. A panel on the page, no dialog. */
 function GroupsPanel({ data, multi, onClose, onReload, flash }: { data: IssueList; multi: boolean; onClose: () => void; onReload: () => void; flash: (m: string, o?: { undo?: boolean }) => void }) {
   const tr = useT();
+  const cancelRename = useRef(false);
   const save = (g: IssueGroup, f: { name?: string; color?: string; shared?: boolean; key?: string }) => {
     const back: typeof f = {};
     for (const k of Object.keys(f) as (keyof typeof f)[]) (back as Record<string, unknown>)[k] = g[k];
@@ -1895,7 +1899,22 @@ function GroupsPanel({ data, multi, onClose, onReload, flash }: { data: IssueLis
               <RadioGroupItem key={c} value={c} style={{ background: c }} aria-label={tr("Colour {c}", { c })} />
             ))}
           </RadioGroup>
-          <Input className="is-inline-input" defaultValue={g.name} aria-label={tr("Name")} onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== g.name && void save(g, { name: e.target.value })} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} />
+          <Input
+            className="is-inline-input"
+            defaultValue={g.name}
+            aria-label={tr("Name")}
+            {...inlineCommit({
+              cancelled: cancelRename,
+              onCommit: (raw) => {
+                const next = raw.trim();
+                if (next && next !== g.name) void save(g, { name: raw });
+              },
+              onCancel: (el) => {
+                el.value = g.name;
+                el.blur();
+              },
+            })}
+          />
           {multi && (
             <span className="is-share">
               <Checkbox id={`is-share-${g.id}`} checked={g.shared} onCheckedChange={(v) => void save(g, { shared: v === true })} />
